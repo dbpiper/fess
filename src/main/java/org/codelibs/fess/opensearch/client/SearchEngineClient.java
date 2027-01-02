@@ -2924,8 +2924,9 @@ public class SearchEngineClient implements Client {
      * @param condition the search condition
      * @param cursor    the cursor function to process each hit
      * @return the number of documents processed
-     * @throws InvalidQueryException if the query is invalid
-     * @throws SearchEngineUnavailableException if there is no answer within {@code index.search.timeout}
+     * @throws InvalidQueryException if the search engine rejects the query
+     * @throws SearchEngineUnavailableException if there is no answer within {@code index.search.timeout}, or the
+     *     index is closed
      */
     public long scrollSearch(final String index, final SearchCondition<SearchRequestBuilder> condition,
             final BooleanFunction<Map<String, Object>> cursor) {
@@ -2941,8 +2942,9 @@ public class SearchEngineClient implements Client {
      * @param creator   the entity creator
      * @param cursor    the cursor function to process each entity
      * @return the number of documents processed
-     * @throws InvalidQueryException if the query is invalid
-     * @throws SearchEngineUnavailableException if there is no answer within {@code index.search.timeout}
+     * @throws InvalidQueryException if the search engine rejects the query
+     * @throws SearchEngineUnavailableException if there is no answer within {@code index.search.timeout}, or the
+     *     index is closed
      */
     public <T> long scrollSearch(final String index, final SearchCondition<SearchRequestBuilder> condition,
             final EntityCreator<T, SearchResponse, SearchHit> creator, final BooleanFunction<T> cursor) {
@@ -2964,20 +2966,25 @@ public class SearchEngineClient implements Client {
                     }
                     return true;
                 });
-            } catch (final SearchPhaseExecutionException e) {
-                // Same contract as search(): the dump is for the log, the exception message is
-                // what the scroll API hands back to the caller.
-                if (logger.isDebugEnabled()) {
-                    logger.debug("Invalid query {}", toQueryLogText(searchRequestBuilder), e);
-                }
-                throw new InvalidQueryException(messages -> messages.addErrorsInvalidQueryParseError(UserMessages.GLOBAL_PROPERTY_KEY),
-                        "Invalid query.", e);
             } catch (final OpenSearchTimeoutException e) {
                 // As in search(), no answer in time says nothing about the query. The callers log the failure.
                 if (logger.isDebugEnabled()) {
                     logger.debug("No answer in time for {}", toQueryLogText(searchRequestBuilder), e);
                 }
                 throw new SearchEngineUnavailableException("The search engine did not answer in time.", e);
+            } catch (final OpenSearchException e) {
+                // The HTTP client reports a refusal of the engine as this, never as SearchPhaseExecutionException.
+                if (isIndexClosed(e)) {
+                    throw new SearchEngineUnavailableException("The index to search is closed.", e);
+                }
+                if (e.status() != RestStatus.BAD_REQUEST) {
+                    throw e;
+                }
+                if (logger.isDebugEnabled()) {
+                    logger.debug("Invalid query {}", toQueryLogText(searchRequestBuilder), e);
+                }
+                throw new InvalidQueryException(messages -> messages.addErrorsInvalidQueryCannotProcess(UserMessages.GLOBAL_PROPERTY_KEY),
+                        "Failed to process the query.", e);
             }
         }
 

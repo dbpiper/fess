@@ -332,6 +332,47 @@ public class ScrollSearchHandlerTest extends UnitFessTestCase {
     }
 
     /**
+     * The engine can reject a later page too. The stream was begun by then, so it ends with the error line, not with an
+     * envelope that would read as one more document.
+     */
+    @Test
+    public void test_scroll_invalidQueryAfterTheFirstDocument_endsWithTheErrorLine() throws Exception {
+        final FessConfig originalConfig = ComponentUtil.getFessConfig();
+        try {
+            ComponentUtil.setFessConfig(scrollEnabledConfig());
+            ComponentUtil.register(new SearchHelper() {
+                @Override
+                public long scrollSearch(final SearchRequestParams params, final BooleanFunction<Map<String, Object>> cursor,
+                        final OptionalThing<FessUserBean> userBean) {
+                    cursor.apply(Map.of("doc_id", "id-0"));
+                    throw new InvalidQueryException(
+                            messages -> messages.addErrorsInvalidQueryCannotProcess(UserMessages.GLOBAL_PROPERTY_KEY),
+                            "Failed to process the query.");
+                }
+            }, "searchHelper");
+            ComponentUtil.register(new QueryFieldConfig() {
+                @Override
+                public boolean isApiResponseField(final String field) {
+                    return true;
+                }
+            }, "queryFieldConfig");
+
+            final CapturingResponse res = new CapturingResponse();
+            final Map<String, String[]> params = new HashMap<>();
+            params.put("q", new String[] { "*" });
+            new ScrollSearchHandler().handle(new StubRequest("/api/v2/documents/all", params), res);
+
+            final String body = res.body();
+            assertEquals(body, 200, res.status);
+            assertEquals(body, "application/x-ndjson; charset=UTF-8", res.contentType);
+            assertEquals(body, "{\"data\":{\"doc_id\":\"id-0\"}}\n{\"error\":{\"code\":\"internal_error\",\"message\":\"stream error\"}}\n",
+                    body);
+        } finally {
+            ComponentUtil.setFessConfig(originalConfig);
+        }
+    }
+
+    /**
      * A search engine that cannot be reached is not an unexpected failure of the endpoint: the
      * caller is told to retry (503 with Retry-After) rather than that the server broke (500).
      */

@@ -45,6 +45,7 @@ import org.codelibs.fess.util.BooleanFunction;
 import org.codelibs.fess.util.ComponentUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
+import org.lastaflute.core.message.UserMessages;
 import org.lastaflute.di.exception.ContainerInitFailureException;
 import org.codelibs.fesen.opensearch.OpenSearchException;
 import org.codelibs.fesen.opensearch.OpenSearchStatusException;
@@ -358,6 +359,97 @@ public class SearchEngineClientTest extends UnitFessTestCase {
                 capture.detach();
             }
         }
+    }
+
+    /**
+     * A query that the search engine rejects is the caller's mistake, whether it is rejected when the point in time
+     * is opened or on a page of it.
+     */
+    @Test
+    public void test_scrollSearch_rejectedQuery_isInvalidQuery() {
+        final OpenSearchStatusException rejected = new OpenSearchStatusException(
+                "OpenSearch exception [type=search_phase_execution_exception, reason=all shards failed]", RestStatus.BAD_REQUEST, null);
+        for (final ActionType<?> failing : new ActionType<?>[] { CreatePitAction.INSTANCE, SearchAction.INSTANCE }) {
+            try {
+                clientFailingScroll(failing, rejected).scrollSearch("fess.search", builder -> true,
+                        (final Map<String, Object> source) -> true);
+                fail("a rejected query must not be answered as a result: " + failing.name());
+            } catch (final InvalidQueryException e) {
+                assertSame(rejected, e.getCause());
+                final org.codelibs.fess.mylasta.action.FessMessages messages = new org.codelibs.fess.mylasta.action.FessMessages();
+                e.getMessageCode().message(messages);
+                assertTrue(messages.hasMessageOf(UserMessages.GLOBAL_PROPERTY_KEY,
+                        org.codelibs.fess.mylasta.action.FessMessages.ERRORS_invalid_query_cannot_process));
+            }
+        }
+    }
+
+    /** A closed index answers 400 as a rejected query does, but no other query would do any better. */
+    @Test
+    public void test_scrollSearch_closedIndex_isUnavailable() {
+        final OpenSearchStatusException closed = new OpenSearchStatusException(
+                "OpenSearch exception [type=index_closed_exception, reason=closed]", RestStatus.BAD_REQUEST, null);
+        for (final ActionType<?> failing : new ActionType<?>[] { CreatePitAction.INSTANCE, SearchAction.INSTANCE }) {
+            try {
+                clientFailingScroll(failing, closed).scrollSearch("fess.search", builder -> true,
+                        (final Map<String, Object> source) -> true);
+                fail("a closed index must not be answered as a result: " + failing.name());
+            } catch (final SearchEngineUnavailableException e) {
+                assertSame(closed, e.getCause());
+            }
+        }
+    }
+
+    /** Every failure but a 400 reaches the caller as the engine client reported it. */
+    @Test
+    public void test_scrollSearch_otherEngineFailures_areNotRewrapped() {
+        final OpenSearchException[] failures = { new OpenSearchStatusException("x", RestStatus.TOO_MANY_REQUESTS, null),
+                new OpenSearchStatusException("x", RestStatus.SERVICE_UNAVAILABLE, null),
+                new OpenSearchStatusException("x", RestStatus.INTERNAL_SERVER_ERROR, null),
+                new OpenSearchStatusException("x", RestStatus.NOT_FOUND, null), new OpenSearchStatusException("x", null, null),
+                new OpenSearchException("x") };
+        for (final OpenSearchException failure : failures) {
+            try {
+                clientFailingScroll(SearchAction.INSTANCE, failure).scrollSearch("fess.search", builder -> true,
+                        (final Map<String, Object> source) -> true);
+                fail("an engine failure must not be answered as a result");
+            } catch (final RuntimeException e) {
+                assertSame(failure, e);
+            }
+        }
+    }
+
+    /** A client that opens a point in time and searches it, except for the given action, which fails. */
+    private SearchEngineClient clientFailingScroll(final ActionType<?> failing, final RuntimeException failure) {
+        return new SearchEngineClient() {
+            {
+                this.client = this;
+            }
+
+            @Override
+            public SearchRequestBuilder prepareSearch(final String... indices) {
+                return new SearchRequestBuilder(this, SearchAction.INSTANCE);
+            }
+
+            @Override
+            public void deletePits(final DeletePitRequest request, final ActionListener<DeletePitResponse> listener) {
+                listener.onResponse(new DeletePitResponse(List.of()));
+            }
+
+            @SuppressWarnings("unchecked")
+            @Override
+            public <Request extends ActionRequest, Response extends ActionResponse> ActionFuture<Response> execute(
+                    final ActionType<Response> action, final Request request) {
+                final PlainActionFuture<Response> future = PlainActionFuture.newFuture();
+                if (failing.equals(action)) {
+                    future.onFailure(failure);
+                } else if (CreatePitAction.INSTANCE.equals(action)) {
+                    future.onResponse(
+                            (Response) new CreatePitResponse("pit-1", System.currentTimeMillis(), 1, 1, 0, 0, new ShardSearchFailure[0]));
+                }
+                return future;
+            }
+        };
     }
 
     /** A client that opens a point in time and searches it, except for the given action, which gets no answer. */

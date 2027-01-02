@@ -165,6 +165,11 @@ public class ScrollSearchHandler {
         } catch (final InvalidRequestParameterException e) {
             ComponentUtil.getV2EnvelopeWriter().writeInvalidRequest(response, e, V2EnvelopeWriter.messageLocale(request));
         } catch (final InvalidQueryException e) {
+            // The engine can also reject a later page, once the stream was begun: not the caller's fault.
+            if (wroteAnyLine[0]) {
+                failBegunStream(response, e);
+                return;
+            }
             if (logger.isDebugEnabled()) {
                 logger.debug("invalid /api/v2/documents/all request", e);
             }
@@ -183,29 +188,36 @@ public class ScrollSearchHandler {
             throw e.getCause();
         } catch (final Exception e) {
             if (wroteAnyLine[0]) {
-                // Response body is partial NDJSON — we cannot emit a JSON error envelope
-                // without corrupting the stream. Per the wire contract (MJ-22), emit a
-                // final NDJSON error-terminator line so clients can distinguish
-                // "stream complete" from "server crashed mid-stream".
-                logger.warn("/api/v2/documents/all failed after partial write", e);
-                try {
-                    final PrintWriter w = response.getWriter();
-                    final Map<String, Object> errLine = new LinkedHashMap<>();
-                    final Map<String, Object> errBody = new LinkedHashMap<>();
-                    errBody.put("code", "internal_error");
-                    errBody.put("message", "stream error");
-                    errLine.put("error", errBody);
-                    // Serialize first (see the success-path comment above): writeValue(Writer,…)
-                    // would close the writer before the trailing newline could be written.
-                    w.write(MAPPER.writeValueAsString(errLine));
-                    w.write('\n');
-                    response.flushBuffer();
-                } catch (final Exception flushEx) {
-                    logger.warn("/api/v2/documents/all: could not write error terminator", flushEx);
-                }
+                failBegunStream(response, e);
             } else {
                 ComponentUtil.getV2EnvelopeWriter().writeInternalError(response, e, logger, "/api/v2/documents/all");
             }
+        }
+    }
+
+    /**
+     * Ends a stream that failed after a line was written. A JSON error envelope would corrupt the NDJSON, so per the
+     * wire contract (MJ-22) the stream ends with an error line, which tells clients that it is not complete.
+     *
+     * @param response the HTTP response the stream is written to
+     * @param e the failure
+     */
+    private void failBegunStream(final HttpServletResponse response, final Exception e) {
+        logger.warn("/api/v2/documents/all failed after partial write", e);
+        try {
+            final PrintWriter w = response.getWriter();
+            final Map<String, Object> errLine = new LinkedHashMap<>();
+            final Map<String, Object> errBody = new LinkedHashMap<>();
+            errBody.put("code", "internal_error");
+            errBody.put("message", "stream error");
+            errLine.put("error", errBody);
+            // Serialize first (see the success-path comment in handle): writeValue(Writer,…)
+            // would close the writer before the trailing newline could be written.
+            w.write(MAPPER.writeValueAsString(errLine));
+            w.write('\n');
+            response.flushBuffer();
+        } catch (final Exception flushEx) {
+            logger.warn("/api/v2/documents/all: could not write error terminator", flushEx);
         }
     }
 

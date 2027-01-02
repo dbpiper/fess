@@ -176,7 +176,7 @@ public class ExportSearchHandler {
         } catch (final InvalidRequestParameterException e) {
             ComponentUtil.getV2EnvelopeWriter().writeInvalidRequest(response, e, V2EnvelopeWriter.messageLocale(request));
         } catch (final InvalidQueryException e) {
-            // The scroll reports a failure on a later page as an invalid query too.
+            // The engine can also reject a later page, once the file was begun: not the caller's fault.
             if (started[0] != null) {
                 failBegunExport(response, e);
                 return;
